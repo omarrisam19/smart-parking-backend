@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+  
+    {
+      "type": "java",
+      "name": "Smart Parking API (uses .env)",
+      "request": "launch",
+      "mainClass": "edu.okan.parking.SmartParkingApplication",
+      "projectName": "smart-parking-backend",
+      "envFile": "${workspaceFolder}/.env"
+    }
+  ]
+}
