@@ -81,6 +81,19 @@ public final class Rows {
             "paidAt", iso(rs.getTimestamp("paid_at")),
             "createdAt", iso(rs.getTimestamp("created_at")));
 
+    /** Camera entry/exit log. eventTime is epoch ms (like session times) plus an ISO copy for humans. */
+    public static final RowMapper<Map<String, Object>> CAMERA_EVENT = (rs, i) -> of(
+            "id", rs.getLong("id"),
+            "plate", rs.getString("plate"),
+            "direction", rs.getString("direction"),
+            "eventTime", ms(rs.getTimestamp("event_time")),
+            "eventTimeIso", iso(rs.getTimestamp("event_time")),
+            "receivedAt", iso(rs.getTimestamp("received_at")),
+            "source", rs.getString("source"),
+            "lot", rs.getString("lot"),
+            "note", rs.getString("note"),
+            "sessionId", rs.getObject("session_id") == null ? null : rs.getLong("session_id"));
+
     public static final RowMapper<Map<String, Object>> SUPPORT = (rs, i) -> of(
             "id", rs.getLong("id"),
             "plate", rs.getString("plate"),

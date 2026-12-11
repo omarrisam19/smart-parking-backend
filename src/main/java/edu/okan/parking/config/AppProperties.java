@@ -16,5 +16,6 @@ public record AppProperties(
         String deviceApiKey,
         List<String> corsAllowedOrigins,
         boolean demoMode,
-        int reservationTtlMinutes
+        int reservationTtlMinutes,
+        boolean dynamicPricing
 ) {}

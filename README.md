@@ -117,7 +117,7 @@ These differ from the original spec, which accepted any `?plate=`. Without the p
 | `GET /qr/resolve?code=` | customer / staff | Accepts `P06`, `Q06`, `p6`, `…?qr=P06`, `…/spot/P06`. Returns `canProceed` plus a `reason` when it's false |
 | `POST /reservations` | customer / staff | One active reservation per plate. Fails if the vehicle is already parked |
 | `DELETE /reservations/current` | customer / staff | |
-| `POST /parking/sessions/pay` | customer | `paidMinutes` ∈ 60/120/240/720 → ₺50/90/160/250. The **server sets the price**; a mismatched `paidAmount` gets a 400. Paying again at the same spot **extends** the session |
+| `POST /parking/sessions/pay` | customer | `paidMinutes` ∈ 60/120/240/720 → ₺50/90/160/250 (or the dynamic price, see `GET /pricing`). The **server sets the price**; a mismatched `paidAmount` gets a 400. Paying again at the same spot **extends** the session |
 | `GET /parking/sessions/active` | customer / staff | `remainingMs`, `overdueMinutes`, `estimatedPenalty` |
 | `POST /parking/sessions/end` | customer / staff | Creates an unpaid fine of `ceil(over/60)·60` when overdue |
 | `GET /parking/history` | customer / staff | Latest 200 sessions |
@@ -131,9 +131,51 @@ These differ from the original spec, which accepted any `?plate=`. Without the p
 | `POST /host/reset` | host | Ends all sessions and reservations and restores the default map |
 | `GET/POST/DELETE /host/vehicles` | host | DELETE gets a 409 while the vehicle is parked or reserved |
 | `PATCH /host/support/{id}` | host | `{ "status": "Completed" }` |
+| `GET /pricing` | public | Current prices: `dynamic`, `occupancyPercent`, `level`, `prices[] {minutes, price, basePrice}`, `penaltyPerHour`, `levels` |
+| `POST /camera/events` | device / host | **The camera endpoint.** `{ "plate": "34ABC123" }` is enough; the backend decides entry or exit. Optional `timestamp`, `lot`, `note`, `direction`. See "Camera entry/exit log" below |
+| `GET /camera/events` | host | The raw log, newest first. Filters `from`, `to`, `plate`, `direction`, `limit` (default 500). `?format=csv` downloads it |
+| `DELETE /camera/events/{id}` | host | Remove a wrong read |
+| `GET /camera/visits` | host | Entries paired with exits: `type` = `complete` / `entry_only` / `exit_only`, `durationMinutes`. `?format=csv` downloads it |
+| `GET /camera/stats` | host | Totals, stay time (avg/median/min/max), traffic `byHour` (0–23) and `byDay`, in Istanbul time |
 | `GET /actuator/health` | public | For monitoring |
 
 **Time format:** `entryTimestamp`, `expireTimestamp` and `endedAt` are epoch **milliseconds**. All other timestamps are ISO-8601 strings.
+
+## Camera entry/exit log (real-life data)
+**One endpoint for the camera.** The phone sends **every** plate it reads to `POST /api/camera/events` with the `X-Device-Key` header. The plate is enough, because **the backend decides whether it's an entry or an exit**:
+```json
+{ "plate": "34ABC123" }
+```
+Optional fields: `"timestamp": "2026-12-11T21:57:00+03:00"`, `"lot": "Gate 1"`, `"note"`, and `"direction": "entry"|"exit"` if the phone ever knows it better.
+
+How the backend decides when there's no `direction`:
+1. If the car's last read was an **entry** less than 24 h ago, this read is an **exit**.
+2. Otherwise, if the car has an **active QR parking session** (it's inside), this read is an **exit**.
+3. Otherwise it's an **entry**.
+
+The response has `event.direction` (what was decided) and `directionInferred: true`. A car that was already inside when collection started has no entry, so its first read counts as an entry. The admin can delete or add reads by hand to fix that.
+
+- **Every read is stored**, whether or not the car has a QR parking session. 201 = stored.
+- `timestamp` is when the camera saw the car. It can be ISO-8601 (a time without an offset counts as Istanbul time) or epoch milliseconds. If you leave it out, the server time is used. Times more than 10 minutes in the future are rejected, so check the phone's clock.
+- The same plate again within **2 minutes** counts as a double read: the response is 200 with `"duplicate": true`, and nothing new is stored. Without this, a second quick read would be logged as the car leaving.
+- An **exit** also ends the car's QR parking session if it has one, the same as `/exit/leave`: the fine is created if it overstayed and the spot is freed. The details are in `parking`, which is null when there was no session.
+- `direction` also accepts `in`/`out` and `giriş`/`çıkış`.
+- The **admin adds reads by hand** with the same endpoint and a host token. Those rows get `source: "manual"`.
+- Entries and exits **don't have to match**. Cars that were already inside when collection started, or that use the second road, show up as `exit_only` or `entry_only` in `/camera/visits` and are still counted.
+- **For the stats/graphs:** download `GET /api/camera/visits?format=csv` (one row per visit, with duration) and `GET /api/camera/events?format=csv` (every read). Both open in Excel. You can filter by date with `?from=2026-12-11&to=2026-12-12` (whole days, Istanbul time).
+- The log lives in the private `camera_events` table (`supabase/migrations/003_camera_events.sql`). The anon key can't read it.
+
+## Dynamic pricing
+`DYNAMIC_PRICING=false` (the default) keeps the fixed tariff. With `true`, the price follows how full the lot is (occupied + reserved spots out of the usable ones):
+
+| Occupancy | Level | Factor | 1 h / 2 h / 4 h / 12 h |
+|---|---|---|---|
+| 0–29 % | low | ×0.8 | ₺40 / 70 / 130 / 200 |
+| 30–69 % | normal | ×1.0 | ₺50 / 90 / 160 / 250 |
+| 70–89 % | busy | ×1.2 | ₺60 / 110 / 190 / 300 |
+| 90–100 % | full | ×1.5 | ₺75 / 135 / 240 / 375 |
+
+Prices are rounded to the nearest ₺5. These numbers are placeholders until the team agrees on its own; they are in `ParkingRules.PRICE_LEVELS`. **Before turning it on, the frontend must show the prices from `GET /api/pricing`.** Otherwise it sends the old fixed amount and gets a 400. The penalty stays ₺60 per started hour.
 
 ## Things to align with the team
 - **Zone names**: only "North Row (Building Side)" is known (P06). The other zone names in `002_seed_and_realtime.sql` (`zone_for_spot`) are placeholders.

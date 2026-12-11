@@ -27,6 +27,8 @@ app:
   cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:https://ranakaraca.github.io,http://localhost:*,http://127.0.0.1:*}
   demo-mode: ${DEMO_MODE:true}
   reservation-ttl-minutes: ${RESERVATION_TTL_MINUTES:0}
+  # false = fixed tariff (what the current frontend expects). true = price follows occupancy (GET /api/pricing).
+  dynamic-pricing: ${DYNAMIC_PRICING:false}
 
 management:
   endpoints:

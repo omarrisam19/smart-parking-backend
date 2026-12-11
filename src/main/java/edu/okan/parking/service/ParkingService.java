@@ -22,11 +22,13 @@ public class ParkingService {
     private final JdbcTemplate db;
     private final SpotService spots;
     private final AppProperties props;
+    private final PricingService pricing;
 
-    public ParkingService(JdbcTemplate db, SpotService spots, AppProperties props) {
+    public ParkingService(JdbcTemplate db, SpotService spots, AppProperties props, PricingService pricing) {
         this.db = db;
         this.spots = spots;
         this.props = props;
+        this.pricing = pricing;
     }
 
     public record PayInput(String spotId, String qrId, Integer paidMinutes, BigDecimal paidAmount, String paymentMethod) {}
@@ -40,9 +42,10 @@ public class ParkingService {
         Integer minutes = in.paidMinutes();
         if (minutes == null || !ParkingRules.TARIFF.containsKey(minutes))
             throw ApiException.badRequest("paidMinutes must be one of " + ParkingRules.TARIFF.keySet());
-        int price = ParkingRules.TARIFF.get(minutes);
+        int price = pricing.current().prices().get(minutes);   // fixed tariff, or occupancy-based if DYNAMIC_PRICING=true
         if (in.paidAmount() != null && in.paidAmount().compareTo(BigDecimal.valueOf(price)) != 0)
-            throw ApiException.badRequest("paidAmount does not match the tariff (" + price + " for " + minutes + " min)");
+            throw ApiException.badRequest("paidAmount does not match the current price (" + price + " for " + minutes
+                    + " min, see GET /api/pricing)");
         String method = in.paymentMethod() != null ? in.paymentMethod().trim().toLowerCase() : defaultPaymentMethod;
         if (!ParkingRules.isValidPaymentMethod(method)) throw ApiException.badRequest("paymentMethod must be card or cash");
 
@@ -175,11 +178,14 @@ public class ParkingService {
         Map<String, Object> s = spots.activeSessionByPlate(plate)
                 .orElseThrow(() -> ApiException.notFound("No active parking session for plate " + plate));
         validateSimulated(simulatedMinutes);
-
-        int paid = (Integer) s.get("paidMinutes");
         long elapsed = simulatedMinutes != null
                 ? simulatedMinutes
                 : ParkingRules.elapsedMinutes((Long) s.get("entryTimestamp"), System.currentTimeMillis());
+        return exitFields(plate, s, elapsed, simulatedMinutes != null);
+    }
+
+    private static Map<String, Object> exitFields(String plate, Map<String, Object> s, long elapsed, boolean simulated) {
+        int paid = (Integer) s.get("paidMinutes");
         long over = paid > 0 ? ParkingRules.overMinutes(elapsed, paid) : 0;
         int penalty = ParkingRules.penaltyFor(over);
 
@@ -192,7 +198,25 @@ public class ParkingService {
                 "overMinutes", over,
                 "hasPenalty", penalty > 0,
                 "penaltyAmount", penalty,
-                "simulated", simulatedMinutes != null);
+                "simulated", simulated);
+    }
+
+    /**
+     * Camera exit read at atMs: if the plate has an active QR session that started before that moment,
+     * end it as of atMs (fine if overdue) and free the spot. Empty when there is nothing to end.
+     */
+    @Transactional
+    public Optional<Map<String, Object>> leaveIfActive(String plate, long atMs) {
+        Optional<Map<String, Object>> active = spots.activeSessionByPlate(plate);
+        if (active.isEmpty()) return Optional.empty();
+        Map<String, Object> s = active.get();
+        long entryMs = (Long) s.get("entryTimestamp");
+        if (atMs < entryMs - 5 * 60_000L) return Optional.empty();   // an older read, not this visit
+        long elapsed = ParkingRules.elapsedMinutes(entryMs, Math.min(atMs, System.currentTimeMillis()));
+        Map<String, Object> result = exitFields(plate, s, elapsed, false);
+        result.put("sessionEnded", true);
+        result.putAll(end(plate, null, elapsed));
+        return Optional.of(result);
     }
 
     private void validateSimulated(Integer simulatedMinutes) {

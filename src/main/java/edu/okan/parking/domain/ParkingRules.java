@@ -3,6 +3,7 @@ package edu.okan.parking.domain;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -27,6 +28,41 @@ public final class ParkingRules {
             240, 160,
             720, 250
     );
+
+    // ---------------------------------------------------------------- dynamic pricing
+
+    /** A price level: applies from fromPercent occupancy upwards; prices = TARIFF × multiplier. */
+    public record PriceLevel(String name, int fromPercent, double multiplier) {}
+
+    /**
+     * Fewer cars → cheaper, more cars → more expensive (team request, 2026-12-11).
+     * Placeholder numbers until the team agrees on its own; "normal" = the original tariff.
+     *   0–29 % full → low (×0.8)   30–69 % → normal (×1.0)   70–89 % → busy (×1.2)   90–100 % → full (×1.5)
+     */
+    public static final List<PriceLevel> PRICE_LEVELS = List.of(
+            new PriceLevel("low", 0, 0.8),
+            new PriceLevel("normal", 30, 1.0),
+            new PriceLevel("busy", 70, 1.2),
+            new PriceLevel("full", 90, 1.5));
+
+    public static final PriceLevel NORMAL_LEVEL = PRICE_LEVELS.get(1);
+
+    /** Whole-number percentage of usable spots that are taken (occupied or reserved). */
+    public static int occupancyPercent(int taken, int usable) {
+        if (usable <= 0) return 100;
+        return (int) Math.min(100, Math.max(0, Math.round(taken * 100.0 / usable)));
+    }
+
+    public static PriceLevel priceLevel(int occupancyPercent) {
+        PriceLevel level = PRICE_LEVELS.get(0);
+        for (PriceLevel l : PRICE_LEVELS) if (occupancyPercent >= l.fromPercent()) level = l;
+        return level;
+    }
+
+    /** basePrice × multiplier, rounded to the nearest ₺5 so prices look normal (72 → 70, 108 → 110). */
+    public static int scaledPrice(int basePrice, double multiplier) {
+        return (int) (Math.round(basePrice * multiplier / 5.0) * 5);
+    }
 
     // ---------------------------------------------------------------- input normalisation
 

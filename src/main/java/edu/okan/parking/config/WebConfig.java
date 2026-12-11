@@ -22,6 +22,7 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns(origins)
                 .allowedMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("Authorization", "Content-Type", "X-Device-Key")
+                .exposedHeaders("Content-Disposition")   // so the web admin can read the CSV file name
                 .maxAge(3600);
     }
 }

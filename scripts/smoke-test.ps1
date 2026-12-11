@@ -207,6 +207,59 @@ Check "B pays the fine" (Invoke-Api POST "/api/fines/$fineId/pay" @{} -Token $to
 Check "pay it again -> 409" (Invoke-Api POST "/api/fines/$fineId/pay" @{} -Token $tokenB) 409
 Check "B has nothing unpaid" (Invoke-Api GET "/api/fines" -Token $tokenB) 200 { param($d) [double]$d.unpaidTotal -eq 0 }
 
+# ---------------------------------------------------------------- 7c. pricing + camera log
+
+Section "Pricing and camera entry/exit log"
+Check "GET /api/pricing (public) lists 4 prices" (Invoke-Api GET "/api/pricing") 200 { param($d) @($d.prices).Count -eq 4 -and ($d.dynamic -or (@($d.prices | Where-Object { $_.minutes -eq 60 })[0].price -eq 50)) }
+if ($DeviceKey) {
+    $dev = @{ "X-Device-Key" = $DeviceKey }
+    $plateC = "TC$rand"; $plateD = "TD$rand"; $plateE = "TE$rand"
+    $created = New-Object System.Collections.ArrayList
+    $t0 = [DateTimeOffset]::UtcNow.AddMinutes(-90).ToUnixTimeMilliseconds()
+
+    Check "camera event without auth -> 401" (Invoke-Api POST "/api/camera/events" @{ plate = $plateC; direction = "entry" }) 401
+    Check "camera event as customer -> 403" (Invoke-Api POST "/api/camera/events" @{ plate = $plateC; direction = "entry" } -Token $tokenA) 403
+    Check "camera event bad direction -> 400" (Invoke-Api POST "/api/camera/events" @{ plate = $plateC; direction = "sideways" } -Headers $dev) 400
+    Check "camera event in the future -> 400" (Invoke-Api POST "/api/camera/events" @{ plate = $plateC; direction = "entry"; timestamp = [DateTimeOffset]::UtcNow.AddHours(2).ToString("o") } -Headers $dev) 400
+
+    $r = Invoke-Api POST "/api/camera/events" @{ plate = $plateC; timestamp = $t0; lot = "smoke" } -Headers $dev
+    Check "plate only, first read of $plateC -> backend decides ENTRY" $r 201 { param($d) $d.directionInferred -eq $true -and $d.event.direction -eq "entry" -and $d.event.source -eq "camera" -and $null -eq $d.parking }
+    if ($r.Data.event) { [void]$created.Add($r.Data.event.id) }
+    Check "same read again -> duplicate, not stored" (Invoke-Api POST "/api/camera/events" @{ plate = $plateC; timestamp = $t0 + 30000 } -Headers $dev) 200 { param($d) $d.duplicate -eq $true }
+    $r = Invoke-Api POST "/api/camera/events" @{ plate = $plateC; lot = "smoke" } -Headers $dev
+    Check "plate only, next read of $plateC -> backend decides EXIT" $r 201 { param($d) $d.event.direction -eq "exit" -and $null -eq $d.parking }
+    if ($r.Data.event) { [void]$created.Add($r.Data.event.id) }
+    $r = Invoke-Api POST "/api/camera/events" @{ plate = $plateD; direction = "out"; lot = "smoke" } -Headers $dev
+    Check "exit with no entry ($plateD, already inside) is logged" $r 201 { param($d) $d.event.direction -eq "exit" }
+    if ($r.Data.event) { [void]$created.Add($r.Data.event.id) }
+    $r = Invoke-Api POST "/api/camera/events" @{ plate = $plateE; direction = "entry"; timestamp = [DateTimeOffset]::UtcNow.AddMinutes(-5).ToString("o"); note = "added by admin" } -Token $hostToken
+    Check "admin adds an entry by hand -> source manual" $r 201 { param($d) $d.event.source -eq "manual" }
+    if ($r.Data.event) { [void]$created.Add($r.Data.event.id) }
+
+    Check "A parks at $spot1 (QR, 60 min)" (Invoke-Api POST "/api/parking/sessions/pay" @{ spotId = $spot1; paidMinutes = 60; paidAmount = 50 } -Token $tokenA) 201
+    $r = Invoke-Api POST "/api/camera/events" @{ plate = $plateA; lot = "smoke" } -Headers $dev
+    Check "plate only for $plateA (parked with QR) -> EXIT, ends the session, frees $spot1" $r 201 { param($d) $d.event.direction -eq "exit" -and $d.parking.sessionEnded -eq $true -and $d.parking.spotStatus -eq "available" -and $d.event.sessionId -eq $d.parking.completedSession.id }
+    if ($r.Data.event) { [void]$created.Add($r.Data.event.id) }
+    Check "$spot1 is available on the public map" (Invoke-Api GET "/api/spots") 200 { param($d) ($d.spots | Where-Object { $_.id -eq $spot1 }).status -eq "available" }
+
+    Check "log list needs host (device -> 403)" (Invoke-Api GET "/api/camera/events" -Headers $dev) 403
+    Check "host lists $plateC's reads" (Invoke-Api GET "/api/camera/events?plate=$plateC" -Token $hostToken) 200 { param($d) $d.count -eq 2 }
+    $v = Invoke-Api GET "/api/camera/visits" -Token $hostToken
+    Check "visits: $plateC complete (~90 min)" $v 200 { param($d) $x = @($d.items | Where-Object { $_.plate -eq $plateC }); $x.Count -eq 1 -and $x[0].type -eq "complete" -and $x[0].durationMinutes -ge 89 -and $x[0].durationMinutes -le 91 }
+    Check "visits: $plateD exit_only, $plateE entry_only" $v 200 { param($d) (@($d.items | Where-Object { $_.plate -eq $plateD })[0].type -eq "exit_only") -and (@($d.items | Where-Object { $_.plate -eq $plateE })[0].type -eq "entry_only") }
+    Check "stats has totals and 24 hours" (Invoke-Api GET "/api/camera/stats" -Token $hostToken) 200 { param($d) $d.events -ge 5 -and @($d.byHour).Count -eq 24 }
+    Check "events CSV download" (Invoke-Api GET "/api/camera/events?format=csv&plate=$plateC" -Token $hostToken) 200 { param($d) "$d".StartsWith("id,plate,direction") -and "$d".Contains($plateC) }
+    Check "visits CSV download" (Invoke-Api GET "/api/camera/visits?format=csv" -Token $hostToken) 200 { param($d) "$d".StartsWith("plate,type,") }
+
+    # clean up: test reads must not end up in the real stats
+    $cleanOk = $true
+    foreach ($id in $created) { if ((Invoke-Api DELETE "/api/camera/events/$id" -Token $hostToken).Status -ne 200) { $cleanOk = $false } }
+    Check "test reads deleted ($($created.Count))" ([pscustomobject]@{ Status = $(if ($cleanOk -and $created.Count -eq 5) { 200 } else { 500 }); Data = $null }) 200
+    Check "delete again -> 404" (Invoke-Api DELETE "/api/camera/events/$($created[0])" -Token $hostToken) 404
+} else {
+    Write-Host "  SKIP  camera log tests (pass -DeviceKey <DEVICE_API_KEY> to run them)" -ForegroundColor Yellow
+}
+
 # ---------------------------------------------------------------- 8. support requests
 
 Section "Support requests"

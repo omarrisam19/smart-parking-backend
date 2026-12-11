@@ -15,6 +15,17 @@
 - Auth: bcrypt + JWT issued by our API (not Supabase Auth). Roles: customer (JWT), host (JWT from PIN login), device (X-Device-Key header for the exit-gate phone).
 - Customers may only access their own plate; the server sets prices from the tariff (60/120/240/720 min → ₺50/90/160/250). Penalty = ceil(overMinutes/60) × ₺60.
 
+## New team requirements (Emre, WhatsApp 2026-12-11)
+**Built 2026-12-11 (1–4 + 6):** `POST/GET/DELETE /api/camera/events`, `GET /api/camera/visits`, `GET /api/camera/stats` (JSON + `?format=csv`), `GET /api/pricing`, `DYNAMIC_PRICING` env flag (default **false** so the current frontend keeps working; placeholder levels ×0.8/1.0/1.2/1.5 at 0/30/70/90 % occupancy, rounded to ₺5). New table `camera_events` (migration `003_camera_events.sql`, **already applied to Supabase** 2026-12-11, RLS on, no policies). A camera exit also ends the plate's QR session (like `/exit/leave`). Double reads (same plate + direction within 2 min) are not stored. The smoke test deletes its own camera reads so they don't pollute the real stats. 98/98 smoke checks + 9 unit tests pass locally; dynamic pricing checked by hand (0 % → ₺40/1 h, old ₺50 rejected). Docs in README → "Camera entry/exit log" and "Dynamic pricing".
+**Emre follow-up (22:22):** "one endpoint for the camera, backend should identify entry or exit" → `direction` is now optional on `POST /api/camera/events`: last read was an entry < 24 h ago → exit; else active QR session → exit; else entry. Dedupe is then per plate (any direction) within 2 min. 98/98 pass locally with plate-only reads. Not yet committed/pushed/deployed.
+Original list:
+1. **Camera entry/exit log ("like logs")**: record *every* plate read the exit/entry phone sends (entry or exit + timestamp from the phone), for real-life stats. Cihan Hoca (instructor) wants real data; an industrial engineer will make stats/graphs from it → needs an export (e.g. CSV/JSON list with filters).
+2. The camera system is real, but QR payments are fictional (nobody will really pay by QR) → the log must work **independently of QR sessions** (a plate read with no session must still be logged, not rejected).
+3. **Cars already in the lot when collection starts, or coming from the second road**: an exit may have no matching entry (and an entry no exit) → log must tolerate unmatched reads.
+4. **Admin can add cars/entries manually** (host panel).
+5. QR flow stays: pay first for a duration, fined if you stay longer (current model, `/exit/leave` ends it). Camera/QR lots: probably only 1 (maybe 3–4).
+6. **Dynamic pricing** planned: fewer cars → cheaper, more cars → more expensive per hour. Conflicts with the fixed tariff below → needs the team's formula before building.
+
 ## Hard rules from the team
 - **Never hard-code the EC2 IP** (teammate Emre: it changes when the server is reset). Everything environment-specific comes from `.env` (see `.env.example`).
 - **Never commit `.env`**, the DB password, JWT secret, or the Supabase `service_role` key.
