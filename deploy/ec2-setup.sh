@@ -10,6 +10,12 @@ if command -v dnf >/dev/null 2>&1; then          # Amazon Linux 2023
   sudo curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)" \
        -o /usr/local/lib/docker/cli-plugins/docker-compose
   sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+  # docker compose build needs buildx >= 0.17; AL2023's docker package doesn't ship it
+  BUILDX_V=$(curl -fsSL https://api.github.com/repos/docker/buildx/releases/latest | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p')
+  BUILDX_ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+  sudo curl -fsSL "https://github.com/docker/buildx/releases/download/${BUILDX_V}/buildx-${BUILDX_V}.linux-${BUILDX_ARCH}" \
+       -o /usr/local/lib/docker/cli-plugins/docker-buildx
+  sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx
 else                                              # Ubuntu
   sudo apt-get update
   sudo apt-get install -y docker.io docker-compose-v2 nginx
