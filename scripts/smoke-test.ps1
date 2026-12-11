@@ -5,7 +5,8 @@
 .DESCRIPTION
   Runs the main customer flow plus the security / business rules against a running API:
   register -> login -> QR resolve -> reserve -> pay -> extend -> exit check -> end session,
-  plus support requests and host actions.
+  exit leave (camera ends the session, fine created) -> pay fine, plus support requests and host actions.
+  Needs DEMO_MODE=true on the API (uses simulatedMinutes).
 
   Each run creates 2 new test customers (random email + plate) and 1 host vehicle.
   It leaves the parking map as it found it (reservation cancelled, session ended).
@@ -187,6 +188,24 @@ Check "no active session now" (Invoke-Api GET "/api/parking/sessions/active" -To
 Check "history has the completed session" (Invoke-Api GET "/api/parking/history" -Token $tokenA) 200 { param($d) @($d.items | Where-Object { $_.spotId -eq $spot1 -and $_.status -eq "Completed" }).Count -ge 1 }
 Check "fines: nothing unpaid" (Invoke-Api GET "/api/fines" -Token $tokenA) 200 { param($d) [double]$d.unpaidTotal -eq 0 }
 Check "host sees $spot1 available again" (Invoke-Api GET "/api/spots" -Token $hostToken) 200 { param($d) ($d.spots | Where-Object { $_.id -eq $spot1 }).status -eq "available" }
+
+# ---------------------------------------------------------------- 7b. exit camera ends session (exit/leave) + paying the fine
+
+Section "Exit leave (camera ends session) and fine payment"
+Check "B pays 60 min at $spot2" (Invoke-Api POST "/api/parking/sessions/pay" @{ spotId = $spot2; paidMinutes = 60; paidAmount = 50 } -Token $tokenB) 201 { param($d) $d.spot.status -eq "occupied" }
+Check "exit leave as customer -> 403" (Invoke-Api POST "/api/exit/leave" @{ plate = $plateB } -Token $tokenB) 403
+# paid 60, simulated 130 -> 70 over -> ceil(70/60) = 2 hours x 60 = 120 TL
+$leaveAuth = if ($DeviceKey) { @{ Headers = @{ "X-Device-Key" = $DeviceKey } } } else { @{ Token = $hostToken } }
+Check "exit leave simulated 130 min -> session ended, 120 TL fine, spot free" (Invoke-Api POST "/api/exit/leave" @{ plate = $plateB; simulatedMinutes = 130 } @leaveAuth) 200 { param($d) $d.sessionEnded -eq $true -and $d.penaltyAmount -eq 120 -and $d.fineCreated.amount -eq 120 -and $d.spotStatus -eq "available" -and $d.completedSession.status -eq "Completed" }
+Check "exit leave again -> 404" (Invoke-Api POST "/api/exit/leave" @{ plate = $plateB } @leaveAuth) 404
+Check "public map shows $spot2 available" (Invoke-Api GET "/api/spots") 200 { param($d) ($d.spots | Where-Object { $_.id -eq $spot2 }).status -eq "available" }
+$finesB = Invoke-Api GET "/api/fines" -Token $tokenB
+Check "B has 120 TL unpaid" $finesB 200 { param($d) [double]$d.unpaidTotal -eq 120 }
+$fineId = @($finesB.Data.fines | Where-Object { -not $_.paid })[0].id
+Check "A pays B's fine -> 404" (Invoke-Api POST "/api/fines/$fineId/pay" @{} -Token $tokenA) 404
+Check "B pays the fine" (Invoke-Api POST "/api/fines/$fineId/pay" @{} -Token $tokenB) 200 { param($d) $d.fine.paid -eq $true }
+Check "pay it again -> 409" (Invoke-Api POST "/api/fines/$fineId/pay" @{} -Token $tokenB) 409
+Check "B has nothing unpaid" (Invoke-Api GET "/api/fines" -Token $tokenB) 200 { param($d) [double]$d.unpaidTotal -eq 0 }
 
 # ---------------------------------------------------------------- 8. support requests
 

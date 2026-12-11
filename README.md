@@ -124,6 +124,7 @@ These differ from the original spec, which accepted any `?plate=`. Without the p
 | `GET /fines` | customer / staff | Includes `unpaidTotal` and `estimatedActiveFine` |
 | `POST /fines/{id}/pay` | customer (own) / host | |
 | `POST /exit/check` | host / device | Read-only. `simulatedMinutes` works only when `DEMO_MODE=true` |
+| `POST /exit/leave` | host / device | **Exit camera saw the car leave.** Body `{ "plate": "34ABC123" }`. Ends the session, creates the fine if overdue, and frees the spot (the live map updates through Realtime). Returns the `/exit/check` fields plus `sessionEnded`, `completedSession`, `fineCreated` (null if none) and `spotStatus`. 404 if the plate has no active session. Also accepts `simulatedMinutes` (demo mode) |
 | `POST/GET /support/requests` | customer (own) / host (all) | |
 | `POST /host/login` | public | PIN from `HOST_PIN` |
 | `PATCH /host/spots/{id}/status` | host | 403 for P37/P38. `occupied` requires `plate`. Optional `paidMinutes` (0 = unmetered, never fined) |

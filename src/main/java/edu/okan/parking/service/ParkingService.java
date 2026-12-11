@@ -117,6 +117,11 @@ public class ParkingService {
 
     @Transactional
     public Map<String, Object> end(String plate, String spotIdRaw) {
+        return end(plate, spotIdRaw, null);
+    }
+
+    /** elapsedOverride (from the exit gate) replaces the real elapsed time when computing the fine. */
+    private Map<String, Object> end(String plate, String spotIdRaw, Long elapsedOverride) {
         Map<String, Object> s = spots.activeSessionByPlate(plate)
                 .orElseThrow(() -> ApiException.notFound("No active parking session for this vehicle"));
         String spotId = (String) s.get("spotId");
@@ -132,9 +137,10 @@ public class ParkingService {
         long nowMs = System.currentTimeMillis();
         Timestamp now = new Timestamp(nowMs);
         int paid = (Integer) s.get("paidMinutes");
-        long over = paid > 0
-                ? ParkingRules.overMinutes(ParkingRules.elapsedMinutes((Long) s.get("entryTimestamp"), nowMs), paid)
-                : 0;
+        long elapsed = elapsedOverride != null
+                ? elapsedOverride
+                : ParkingRules.elapsedMinutes((Long) s.get("entryTimestamp"), nowMs);
+        long over = paid > 0 ? ParkingRules.overMinutes(elapsed, paid) : 0;
 
         Map<String, Object> fine = null;
         if (over > 0) {
@@ -168,10 +174,7 @@ public class ParkingService {
     public Map<String, Object> exitCheck(String plate, Integer simulatedMinutes) {
         Map<String, Object> s = spots.activeSessionByPlate(plate)
                 .orElseThrow(() -> ApiException.notFound("No active parking session for plate " + plate));
-        if (simulatedMinutes != null && !props.demoMode())
-            throw ApiException.badRequest("simulatedMinutes is only allowed in demo mode");
-        if (simulatedMinutes != null && simulatedMinutes < 0)
-            throw ApiException.badRequest("simulatedMinutes must be >= 0");
+        validateSimulated(simulatedMinutes);
 
         int paid = (Integer) s.get("paidMinutes");
         long elapsed = simulatedMinutes != null
@@ -190,5 +193,28 @@ public class ParkingService {
                 "hasPenalty", penalty > 0,
                 "penaltyAmount", penalty,
                 "simulated", simulatedMinutes != null);
+    }
+
+    private void validateSimulated(Integer simulatedMinutes) {
+        if (simulatedMinutes != null && !props.demoMode())
+            throw ApiException.badRequest("simulatedMinutes is only allowed in demo mode");
+        if (simulatedMinutes != null && simulatedMinutes < 0)
+            throw ApiException.badRequest("simulatedMinutes must be >= 0");
+    }
+
+    // ------------------------------------------------------------------ POST /api/exit/leave
+
+    /**
+     * Exit camera saw the car leaving: same fields as /exit/check, then the session is ended
+     * (fine created if overdue) and the spot is freed, so the live map shows it empty.
+     */
+    @Transactional
+    public Map<String, Object> exitLeave(String plate, Integer simulatedMinutes) {
+        Map<String, Object> result = exitCheck(plate, simulatedMinutes);
+        // same elapsed minutes as the check above, so penaltyAmount and fineCreated always agree
+        Map<String, Object> ended = end(plate, null, ((Number) result.get("elapsedMinutes")).longValue());
+        result.put("sessionEnded", true);
+        result.putAll(ended);   // completedSession, fineCreated, spotStatus
+        return result;
     }
 }

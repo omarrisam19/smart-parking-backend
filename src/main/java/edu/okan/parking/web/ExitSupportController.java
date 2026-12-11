@@ -42,6 +42,18 @@ public class ExitSupportController {
         return parking.exitCheck(plate, body.simulatedMinutes());
     }
 
+    /**
+     * Exit camera saw the car leaving: ends the session (creates the fine if overdue) and frees the spot.
+     * Response = /exit/check fields + sessionEnded, completedSession, fineCreated, spotStatus.
+     */
+    @PostMapping("/exit/leave")
+    public Map<String, Object> exitLeave(@RequestBody ExitBody body, HttpServletRequest req) {
+        Auth.staff(req);
+        String plate = ParkingRules.normalizePlate(body.plate());
+        if (plate == null) throw ApiException.badRequest("plate is required");
+        return parking.exitLeave(plate, body.simulatedMinutes());
+    }
+
     @PostMapping("/support/requests")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> create(@RequestBody SupportBody body, HttpServletRequest req) {
